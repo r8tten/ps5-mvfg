@@ -512,8 +512,8 @@ static void mvfg_poll(void)
         {
             g_fg_guard_on = guard;
             logged = true;
-            flog("/data/ps5-worker.txt", "live: LSFG Guard %s\n",
-                 guard ? "on (LSFG: the player from the real frame inside her outline; SDR)" : "off (/data/ps5-fg-noguard)");
+            flog("/data/ps5-worker.txt", "live: Guard %s\n",
+                 guard ? "on (LSFG and MOTION: the player from the real frame inside her outline; SDR)" : "off (/data/ps5-fg-noguard)");
         }
     }
     {
@@ -628,6 +628,31 @@ static void fg_dispatch(VkCommandBuffer cmd, int pass, VkDescriptorSet set, cons
     vkCmdDispatch(cmd, (w + 7u) / 8u, (h + 7u) / 8u, 1);
 }
 
+/* the Guard (mvfg.comp pass 8) on this block's generated frames, after the generator wrote them - LSFG's
+ * (lsfg_guard_record) or MOTION's resolves (mvfg_record): the player from the real frame inside her outline. r = the
+ * frame count % 3 the frames belong to; pc carries seq and the times. SDR only; /data/ps5-fg-noguard turns it off. */
+static void guard_dispatch(VkCommandBuffer cmd, fg_push pc, uint32_t r, uint32_t gens, uint32_t target, const char *who)
+{
+    if (!g_fg_guard_on || g_fg_hdr || gens < 1 || gens > 2)
+        return;
+    const uint32_t tgt = target & 1u;
+    pc.half_ = 0;
+    fg_dispatch(cmd, 8, g_fg_set_resolve[r][0][tgt], pc, 1, 1);
+    pc.half_ = 1;
+    fg_dispatch(cmd, 8, g_fg_set_resolve[r][0][tgt], pc, FG_RW / 8u, FG_RH / 8u);
+    pc.half_ = 2;
+    fg_dispatch(cmd, 8, g_fg_set_resolve[r][0][tgt], pc, FG_RW / 8u, FG_RH / 8u);
+    for (uint32_t g = 0; g < gens; g++)
+    {
+        pc.half_ = 3;
+        pc.t = g == 0 ? pc.t0 : pc.t1;
+        fg_dispatch(cmd, 8, g_fg_set_resolve[r][g][tgt], pc, FG_OW, FG_OH);
+    }
+    if (++g_fg_guard_blocks == 1)
+        flog("/data/ps5-worker.txt", "Guard: first block recorded (%s, frame %u, ring %u, %u generated)\n", who, pc.seq,
+             r, gens);
+}
+
 /* the worker, in place of LSFG's Record: true when this block writes `gens` generated frames into output set target */
 static bool mvfg_record(VkCommandBuffer cmd, uint64_t seq, uint32_t gens, uint32_t target)
 {
@@ -716,6 +741,9 @@ static bool mvfg_record(VkCommandBuffer cmd, uint64_t seq, uint32_t gens, uint32
         pc.half_ = g;
         fg_dispatch(cmd, 6, g_fg_set_resolve[count % 3][g][target & 1], pc, FG_OW, FG_OH);
     }
+    /* the Guard after the resolves (its scratch is the keys buffer: the resolves have read it, pass 1 clears it again) */
+    if (!g_fg_test_noresolve)
+        guard_dispatch(cmd, pc, (uint32_t)(count % 3), gens, target, "MOTION");
     g_fg_gen_blocks++;
     return true;
 }
@@ -746,26 +774,10 @@ static void lsfg_guard_record(VkCommandBuffer cmd, uint64_t seq, uint32_t gens, 
     g_fg_cuts_seen = cuts;
     pc.stale = (stale ? 1u : 0u) | (cut ? 2u : 0u);
     fg_dispatch(cmd, 0, g_fg_set_snap, pc, FG_RW, FG_RH);
-    if (!generated || !g_fg_guard_on || g_fg_hdr || gens < 1 || gens > 2 || g_backend->Count() == 0)
+    if (!generated || g_backend->Count() == 0)
         return;
-    const uint32_t r = (uint32_t)((g_backend->Count() - 1) % 3);
-    const uint32_t tgt = target & 1u;
     pc.ntimes = gens;
     pc.t0 = gens == 2 ? 1.0f / 3.0f : 0.5f;
     pc.t1 = 2.0f / 3.0f;
-    pc.half_ = 0;
-    fg_dispatch(cmd, 8, g_fg_set_resolve[r][0][tgt], pc, 1, 1);
-    pc.half_ = 1;
-    fg_dispatch(cmd, 8, g_fg_set_resolve[r][0][tgt], pc, FG_RW / 8u, FG_RH / 8u);
-    pc.half_ = 2;
-    fg_dispatch(cmd, 8, g_fg_set_resolve[r][0][tgt], pc, FG_RW / 8u, FG_RH / 8u);
-    for (uint32_t g = 0; g < gens; g++)
-    {
-        pc.half_ = 3;
-        pc.t = g == 0 ? pc.t0 : pc.t1;
-        fg_dispatch(cmd, 8, g_fg_set_resolve[r][g][tgt], pc, FG_OW, FG_OH);
-    }
-    if (++g_fg_guard_blocks == 1)
-        flog("/data/ps5-worker.txt", "LSFG Guard: first block recorded (frame %llu, ring %u, %u generated)\n",
-             (unsigned long long)seq, r, gens);
+    guard_dispatch(cmd, pc, (uint32_t)((g_backend->Count() - 1) % 3), gens, target, "LSFG");
 }
