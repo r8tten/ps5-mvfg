@@ -1100,11 +1100,16 @@ static void worker_frame(const label_slot &f, uint64_t seq, bool first)
                                          ? mvfg_record(cmd, seq, gens, target)
                                          : (g_fg_on ? mvfg_record(cmd, seq, gens, target)
                                                     : (g_backend->Record(cmd, gens, target) && lh_ok)));
+        /* LSFG generated (or tried): the game's motion snapshot, and the Guard on its frames (mvfg.inc) */
+        if (!(g_fsr3_on && g_fsr3_ready) && !(g_fg_ready && g_fg_copy) && !g_fg_on)
+            lsfg_guard_record(cmd, seq, gens, target, has_gens);
 #else
         const bool has_gens = g_fg_ready && g_fg_copy
                                   ? mvfg_record(cmd, seq, gens, target)
                                   : (g_fg_on ? mvfg_record(cmd, seq, gens, target)
                                              : (g_backend->Record(cmd, gens, target) && lh_ok));
+        if (!(g_fg_ready && g_fg_copy) && !g_fg_on)
+            lsfg_guard_record(cmd, seq, gens, target, has_gens);
 #endif
         post_real = post_rcas_record(cmd, seq, ring_idx, has_gens ? gens : 0u, target);
 #else

@@ -784,4 +784,137 @@ void main()
     imageStore(outImg, p, bytes(o.rgb, b0.a));
 }
 #endif
+#elif PASS == 8 // ---------------- LSFG Guard: the player taken from the real frame inside her outline ----------------
+/* 2026-12-02 (owner: "fix lossless"). LSFG generates the frame from the two real frames alone; on the player's head and
+ * hair its pixel-by-pixel guess flips from frame to frame (ghosting, flicker). After LSFG has written its generated
+ * frames, this pass finds the player with the game's own depth and motion (the snapshot pass 0 takes every block, as
+ * for MOTION) and, inside her outline, puts the CURRENT real frame moved by her own vector in place of LSFG's pixels.
+ * The idea and its tests follow LPZ Framegen's "Guard" (github.com/Lilpez/LPZ-Framegen, GPL-3.0, source/vg/
+ * vg_guard.comp): her depth taken where a third-person camera puts her, "near", "upright" (the point a little lower on
+ * the screen is not much nearer: a floor is), the same vector as its neighbourhood, far background close by.
+ * Four steps, one pipeline (pc.half_): 0 = her reference depth (one invocation, tags.tag[13]); 1 = a coarse mask of
+ * 8x8 render blocks holding something that near (keys, from GUARD_K0); 2 = that mask grown by GUARD_GROW blocks (keys,
+ * from GUARD_K1); 3 = the generated frame at pc.t: blocks outside the mask are left as LSFG made them (one read).
+ * The keys buffer is MOTION's (its pass 1 clears what it uses); MOTION does not run while LSFG generates. */
+layout(set = 0, binding = 0) uniform sampler2D frameA; // frame j-1 (t = 0)
+layout(set = 0, binding = 1) uniform sampler2D frameB; // frame j   (t = 1): the real frame the player is taken from
+layout(set = 0, binding = 2, rgba16f) uniform readonly image2D lvl0; // (MOTION's; not used here)
+layout(std430, set = 0, binding = 3) buffer Keys { uint k[]; } keys;
+layout(std430, set = 0, binding = 4) readonly buffer Snap { uvec2 px[]; } snap;
+layout(std430, set = 0, binding = 5) buffer Tags { uint tag[16]; } tags;
+layout(set = 0, binding = 6, rgba8) uniform image2D outImg; // LSFG's generated frame: read, and the player written in
+const uint GUARD_BW = RW / 8u, GUARD_BH = RH / 8u; // 320 x 180 blocks of 8x8 render pixels
+const uint GUARD_K0 = 0u, GUARD_K1 = 65536u;       // the two masks in the keys buffer
+const int GUARD_GROW = 6;                          // 48 render px: her outline moves with her vector between frames
+uint gslot() { return slot_of(pc.seq) * RN; }
+float gdepth(ivec2 q) { return uintBitsToFloat(snap.px[gslot() + uint(clamp(q.y, 0, int(RH) - 1)) * RW + uint(clamp(q.x, 0, int(RW) - 1))].y); }
+vec2 gmv(ivec2 q) { return unpackHalf2x16(snap.px[gslot() + uint(clamp(q.y, 0, int(RH) - 1)) * RW + uint(clamp(q.x, 0, int(RW) - 1))].x); }
+void main()
+{
+    /* only a fresh slot: frame j's own motion and depth (not a menu's left-over motion, not a camera cut) */
+    if (tags.tag[slot_of(pc.seq)] != pc.seq)
+        return;
+    if (pc.half_ == 0u)
+    {
+        if (gl_GlobalInvocationID.x != 0u || gl_GlobalInvocationID.y != 0u)
+            return;
+        float dref = 0.0; /* reversed depth: larger = nearer. Where she stands: a row of points below the centre */
+        for (int j = 0; j < 5; ++j)
+            dref = max(dref, gdepth(ivec2(int(float(RW) * (0.44 + 0.03 * float(j))), int(float(RH) * 0.62))));
+        tags.tag[13] = floatBitsToUint(dref);
+        return;
+    }
+    const float dref = uintBitsToFloat(tags.tag[13]);
+    const float lim = dref * 0.6;
+    if (!(dref > 0.0))
+        return;
+    if (pc.half_ == 1u)
+    {
+        const uvec2 b = gl_GlobalInvocationID.xy;
+        if (b.x >= GUARD_BW || b.y >= GUARD_BH)
+            return;
+        uint near = 0u;
+        for (int j = 0; j < 16 && near == 0u; ++j)
+            near = gdepth(ivec2(b * 8u) + ivec2((j & 3) * 2 + 1, (j >> 2) * 2 + 1)) >= lim ? 1u : 0u;
+        keys.k[GUARD_K0 + b.y * GUARD_BW + b.x] = near;
+        return;
+    }
+    if (pc.half_ == 2u)
+    {
+        const ivec2 b = ivec2(gl_GlobalInvocationID.xy);
+        if (b.x >= int(GUARD_BW) || b.y >= int(GUARD_BH))
+            return;
+        uint any_ = 0u;
+        for (int y = -GUARD_GROW; y <= GUARD_GROW && any_ == 0u; ++y)
+            for (int x = -GUARD_GROW; x <= GUARD_GROW && any_ == 0u; ++x)
+            {
+                const ivec2 q = clamp(b + ivec2(x, y), ivec2(0), ivec2(int(GUARD_BW) - 1, int(GUARD_BH) - 1));
+                any_ = keys.k[GUARD_K0 + uint(q.y) * GUARD_BW + uint(q.x)];
+            }
+        keys.k[GUARD_K1 + uint(b.y) * GUARD_BW + uint(b.x)] = any_;
+        return;
+    }
+    /* half_ 3: the generated frame at time pc.t */
+    const ivec2 o = ivec2(gl_GlobalInvocationID.xy);
+    const ivec2 osz = imageSize(outImg);
+    if (o.x >= osz.x || o.y >= osz.y)
+        return;
+    const vec2 r = (vec2(o) + 0.5) / S - 0.5; /* render coordinates */
+    const ivec2 ri = clamp(ivec2(round(r)), ivec2(0), ivec2(int(RW) - 1, int(RH) - 1));
+    if (keys.k[GUARD_K1 + uint(ri.y >> 3) * GUARD_BW + uint(ri.x >> 3)] == 0u)
+        return;
+    /* the nearest point around: her depth and her vector there (a dotted hair edge moves with her) */
+    float bd = -1.0;
+    vec2 bm = vec2(0.0);
+    ivec2 bq = ri;
+    for (int j = 0; j < 9; ++j)
+    {
+        const ivec2 q = ri + (j == 0 ? ivec2(0) : j < 5 ? ivec2(j == 1 ? 3 : j == 2 ? -3 : 0, j == 3 ? 3 : j == 4 ? -3 : 0)
+                                                     : ivec2((j & 1) == 1 ? 7 : -7, j < 7 ? 7 : -7));
+        const float dq = gdepth(q);
+        if (dq > bd)
+        {
+            bd = dq;
+            bm = gmv(q);
+            bq = q;
+        }
+    }
+    if (bd < lim)
+        return;
+    /* upright: 3 % of the screen lower is not much nearer (on a floor every row down is nearer; on a body not) */
+    const int dy = max(int(RH) * 3 / 100, 8);
+    if (gdepth(bq + ivec2(0, dy)) > bd * 1.07)
+        return;
+    /* where this point is in the current real frame (B): the same convention as the resolve's qB */
+    const vec2 src = r - bm * (1.0 - pc.t);
+    const ivec2 si = ivec2(round(src));
+    const float tolm = 1.5 + 0.15 * length(bm);
+    int n = 0;
+    for (int j = 0; j < 9; ++j)
+    {
+        const ivec2 q = si + ivec2(j % 3 - 1, j / 3 - 1);
+        if (gdepth(q) >= lim && length(gmv(q) - bm) <= tolm)
+            n++;
+    }
+    float a = smoothstep(3.0, 6.0, float(n));
+    if (a <= 0.0)
+        return;
+    /* far background close by (a floor seen from above has none: that is not her) */
+    bool far_ = false;
+    for (int j = 0; j < 16 && !far_; ++j)
+    {
+        const float an = float(j & 7) * 0.7854 + float(j >> 3) * 0.39;
+        const ivec2 q = bq + ivec2(round(vec2(cos(an), sin(an)) * (j < 8 ? 40.0 : 110.0) * (float(RW) / 2304.0)));
+        far_ = gdepth(q) < bd * 0.75;
+    }
+    if (!far_)
+        return;
+    const vec2 fsz = vec2(textureSize(frameB, 0));
+    const vec2 so = (src + 0.5) * S; /* 4K position */
+    if (any(lessThan(so, vec2(1.0))) || any(greaterThanEqual(so, fsz - 1.0)))
+        return;
+    const vec4 her = textureLod(frameB, so / fsz, 0.0);
+    const vec4 gen = imageLoad(outImg, o);
+    imageStore(outImg, o, vec4(mix(gen.rgb, her.rgb, a), gen.a));
+}
 #endif

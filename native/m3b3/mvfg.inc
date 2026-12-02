@@ -26,7 +26,7 @@
  * the generated frame showed A and B unwarped, blended - a band of double image (real frames, 11.60, 219 px/frame:
  * the band matched A unwarped). With 9 levels every hole gets the farthest motion around it. */
 #define FG_LEVELS 9
-#define FG_PASSES 8
+#define FG_PASSES 9 /* 8 = the LSFG Guard (mvfg.comp, lsfg_guard_record below) */
 
 struct fg_push
 {
@@ -45,6 +45,10 @@ static volatile bool g_fg_hud_always = false;
 /* the extra HUD rectangles (mvfg.comp, hud_mask bit 2): status bars, money, vehicle-name popup. On unless
  * /data/ps5-fg-nohudextra exists (live, for A/B). */
 static volatile bool g_fg_hud_extra = true;
+/* the LSFG Guard (2026-12-02, mvfg.comp pass 8): with LSFG generating, the player is taken from the real frame inside
+ * her outline (the game's depth and motion). On by default in SDR; /data/ps5-fg-noguard turns it off (live, for A/B) */
+static volatile bool g_fg_guard_on = true;
+static uint64_t g_fg_guard_blocks = 0;
 /* HDR output: the game's display buffers are 2:10:10:10 words instead of four bytes, and the resolve pass unpacks
  * them itself (mvfg.comp px(); the images stay R8G8B8A8 - the same 32 bits). Found from the game's own buffer
  * (mvfg_detect_hdr); /data/ps5-fg-hdr and /data/ps5-fg-sdr force it either way. LSFG's passes do not know the
@@ -268,8 +272,8 @@ static void mvfg_init(VkDevice device, VmaAllocator allocator)
     const uint64_t c0 = tsc();
     const bool ok = fg_pass(device, 0, t0, 4) && fg_pass(device, 1, t1, 5) && fg_pass(device, 2, t2, 2) &&
                     fg_pass(device, 3, t3, 4) && fg_pass(device, 4, t4, 2) && fg_pass(device, 5, t4, 2) &&
-                    fg_pass(device, 6, t6, 7) && fg_pass(device, 7, t6, 7);
-    flog(L, "mvfg: 8 pipelines -> %s (%llu ms)\n", ok ? "ok" : "FAILED", (unsigned long long)(TSC_NS(c0, tsc()) / 1000000ull));
+                    fg_pass(device, 6, t6, 7) && fg_pass(device, 7, t6, 7) && fg_pass(device, 8, t6, 7);
+    flog(L, "mvfg: 9 pipelines -> %s (%llu ms)\n", ok ? "ok" : "FAILED", (unsigned long long)(TSC_NS(c0, tsc()) / 1000000ull));
     if (!ok)
         return;
 
@@ -502,6 +506,17 @@ static void mvfg_poll(void)
         }
     }
     {
+        const bool guard = stat("/data/ps5-fg-noguard", &st) != 0;
+        static bool logged = false;
+        if (guard != g_fg_guard_on || !logged)
+        {
+            g_fg_guard_on = guard;
+            logged = true;
+            flog("/data/ps5-worker.txt", "live: LSFG Guard %s\n",
+                 guard ? "on (LSFG: the player from the real frame inside her outline; SDR)" : "off (/data/ps5-fg-noguard)");
+        }
+    }
+    {
         bool hdr = g_fg_hdr;
         const char *how = "found from the game's buffer";
         const bool forced_hdr = stat("/data/ps5-fg-hdr", &st) == 0;
@@ -703,4 +718,54 @@ static bool mvfg_record(VkCommandBuffer cmd, uint64_t seq, uint32_t gens, uint32
     }
     g_fg_gen_blocks++;
     return true;
+}
+
+/* the LSFG Guard (mvfg.comp pass 8), recorded by the worker right after LSFG's own passes (loop_label_inline.inc):
+ * MOTION's snapshot (pass 0: the game's motion and depth of the next frame into its slot, the same bookkeeping as
+ * mvfg_record) every block, then - with the Guard on, SDR and LSFG's frames written - its four steps. LSFG's Record
+ * used the frame count Count() - 1, so the resolve sets of that count bind exactly its two frames and output images. */
+static void lsfg_guard_record(VkCommandBuffer cmd, uint64_t seq, uint32_t gens, uint32_t target, bool generated)
+{
+    if (!g_fg_ready || !g_backend)
+        return;
+    uint32_t words[3][8];
+    uint64_t in[22];
+    if (!mv_snapshot(words, in))
+        return;
+    ps5vk_ps5_set_raw_view(g_mv_views[0], words[0]);
+    ps5vk_ps5_set_raw_view(g_mv_views[1], words[1]);
+    fg_push pc = {};
+    pc.seq = (uint32_t)seq;
+    const uint64_t calls = g_mv_calls;
+    const uint64_t new_calls = calls - g_fg_calls_seen;
+    g_fg_calls_seen = calls;
+    g_fg_zero_run = new_calls ? 0u : g_fg_zero_run + 1u;
+    const bool stale = g_fg_stale_on && g_fg_zero_run >= FG_STALE_RUN;
+    const uint64_t cuts = g_mv_cuts;
+    const bool cut = g_fg_cut_on && cuts != g_fg_cuts_seen && new_calls != 0;
+    g_fg_cuts_seen = cuts;
+    pc.stale = (stale ? 1u : 0u) | (cut ? 2u : 0u);
+    fg_dispatch(cmd, 0, g_fg_set_snap, pc, FG_RW, FG_RH);
+    if (!generated || !g_fg_guard_on || g_fg_hdr || gens < 1 || gens > 2 || g_backend->Count() == 0)
+        return;
+    const uint32_t r = (uint32_t)((g_backend->Count() - 1) % 3);
+    const uint32_t tgt = target & 1u;
+    pc.ntimes = gens;
+    pc.t0 = gens == 2 ? 1.0f / 3.0f : 0.5f;
+    pc.t1 = 2.0f / 3.0f;
+    pc.half_ = 0;
+    fg_dispatch(cmd, 8, g_fg_set_resolve[r][0][tgt], pc, 1, 1);
+    pc.half_ = 1;
+    fg_dispatch(cmd, 8, g_fg_set_resolve[r][0][tgt], pc, FG_RW / 8u, FG_RH / 8u);
+    pc.half_ = 2;
+    fg_dispatch(cmd, 8, g_fg_set_resolve[r][0][tgt], pc, FG_RW / 8u, FG_RH / 8u);
+    for (uint32_t g = 0; g < gens; g++)
+    {
+        pc.half_ = 3;
+        pc.t = g == 0 ? pc.t0 : pc.t1;
+        fg_dispatch(cmd, 8, g_fg_set_resolve[r][g][tgt], pc, FG_OW, FG_OH);
+    }
+    if (++g_fg_guard_blocks == 1)
+        flog("/data/ps5-worker.txt", "LSFG Guard: first block recorded (frame %llu, ring %u, %u generated)\n",
+             (unsigned long long)seq, r, gens);
 }

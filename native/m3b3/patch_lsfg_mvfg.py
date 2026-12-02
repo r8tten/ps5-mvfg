@@ -37,6 +37,7 @@ patch("lsfg_backend.h", [
     ("\tu64 Frames() const { return m_frames; }",
      "\t/* " + TAG + ": the frame count moved on without LSFG's passes (the motion-vector generator records its own) */\n"
      "\tu64 Advance() { m_frames++; return m_count++; }\n"
+     "\tu64 Count() const { return m_count; } /* the next frame's count: Record used Count() - 1 (the LSFG Guard) */\n"
      "\tVkImageView FrameView(u64 count) const;\n"
      "\tVkImageView OutputView(u32 g, u32 target = 0) const;\n"
      "\tvoid* FrameMappedAt(u64 count) const;\n"
