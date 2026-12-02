@@ -859,6 +859,11 @@ void main()
     const ivec2 osz = imageSize(outImg);
     if (o.x >= osz.x || o.y >= osz.y)
         return;
+    /* 2026-12-02, v0.8: never over the HUD. The compass bar has no depth of its own: with a wall or a roof near the
+     * camera behind it, the Guard took the bar for the player and moved its letters and markers with the wall between
+     * two real frames. The compass bar is left to the generator. */
+    if (o.x >= 1320 && o.x < 2520 && o.y >= 30 && o.y < 170)
+        return;
     const vec2 r = (vec2(o) + 0.5) / S - 0.5; /* render coordinates */
     const ivec2 ri = clamp(ivec2(round(r)), ivec2(0), ivec2(int(RW) - 1, int(RH) - 1));
     if (keys.k[GUARD_K1 + uint(ri.y >> 3) * GUARD_BW + uint(ri.x >> 3)] == 0u)
@@ -912,6 +917,13 @@ void main()
     const vec2 fsz = vec2(textureSize(frameB, 0));
     const vec2 so = (src + 0.5) * S; /* 4K position */
     if (any(lessThan(so, vec2(1.0))) || any(greaterThanEqual(so, fsz - 1.0)))
+        return;
+    /* 2026-12-02, v0.8: opaque UI at this pixel in either real frame, or where "her" pixel comes from, is left alone.
+     * Texel reads: the alpha of a filtered sample is not the texels' on the console. The game's 8-bit buffers mark UI
+     * with alpha (the minimap panel and its rim, the markers). */
+    if ((pc.hud_mask & 2u) == 0u &&
+        (texelFetch(frameA, o, 0).a >= 0.784 || texelFetch(frameB, o, 0).a >= 0.784 ||
+         texelFetch(frameB, clamp(ivec2(so), ivec2(0), osz - 1), 0).a >= 0.784))
         return;
     const vec4 her = textureLod(frameB, so / fsz, 0.0);
     const vec4 gen = imageLoad(outImg, o);
