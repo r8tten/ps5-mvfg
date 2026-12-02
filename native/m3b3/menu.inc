@@ -273,6 +273,7 @@ static void menu_read_switches(void)
     g_mval[MI_HUDRECT] = flag_on("nohudmask") ? 1 : 0;
     g_mval[MI_LSFGHDR] = flag_on("lsfg-hdr") ? 1 : 0;
     g_mval[MI_FLOW] = flag_on("flow100") ? 3 : flag_on("flow75") ? 2 : flag_on("flow50") ? 1 : 0;
+    g_mval[MI_GUARD] = flag_on("noguard") ? 1 : 0; /* 0 = ON, 1 = OFF */
     g_pval[PI_STATS] = flag_on("stats") ? 1 : 0;
     g_pval[PI_COLOR] = flag_on("color-cinema") ? 3 : flag_on("color-vivid") ? 2 : flag_on("color-subtle") ? 1 : 0;
     g_pval[PI_FPS] = flag_on("patch-fps-unlock") ? 1 : flag_on("patch-fps-40") ? 2 : flag_on("patch-fps-full") ? 3 : 0;
@@ -305,6 +306,7 @@ static void menu_write_switches(void)
     flag_set("flow50", g_mval[MI_FLOW] == 1);
     flag_set("flow75", g_mval[MI_FLOW] == 2);
     flag_set("flow100", g_mval[MI_FLOW] == 3);
+    flag_set("noguard", g_mval[MI_GUARD] == 1); /* the guard is on unless /data/ps5-fg-noguard */
     flag_set("stats", g_pval[PI_STATS] == 1); /* the stats overlay: at once (the menu thread follows g_pval) */
     flag_set("color-subtle", g_pval[PI_COLOR] == 1);
     flag_set("color-vivid", g_pval[PI_COLOR] == 2);
@@ -480,8 +482,6 @@ static void menu_input(uint32_t b, uint64_t now)
     {
         if (!g_menu_page && s == MI_PATCHES && (pressed & (MB_CROSS | MB_RIGHT)))
             g_menu_page = 1, g_menu_sel = 0, g_menu_change++;
-        else if (!g_menu_page && s == MI_CLOSE && (pressed & MB_CROSS))
-            g_menu_open = false, g_menu_change++;
         else if (g_menu_page == 1 && s == PI_XML && (pressed & (MB_CROSS | MB_RIGHT)))
         {
             g_mx_off = 0;

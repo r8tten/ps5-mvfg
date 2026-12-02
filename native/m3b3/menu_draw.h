@@ -53,7 +53,7 @@ enum
     MI_LSFGHDR,
     MI_FLOW,
     MI_PATCHES, /* -> the game patches page */
-    MI_CLOSE,
+    MI_GUARD,
     MI_COUNT
 };
 /* the overlay & patches page: the stats overlay (/data/ps5-fg-stats, at once), then /data/ps5-fg-patch-* (the one
@@ -129,7 +129,8 @@ static const md_item MD_ITEMS[MI_COUNT] = {
      "LSFG’s optical-flow resolution: lower is faster.\nApplies at the next launch."},
     {"⚙", "Overlay & patches", 0, {},
      "The stats overlay, and the game patches (frame rate, 120 Hz,\nmotion blur...): no PS Patch System needed."},
-    {"✕", "Close", 0, {}, "Circle closes the menu too.\nL1 + R1 + touchpad opens it again."},
+    {"◉", "Character guard", 2, {"ON", "OFF"},
+     "The player is taken from the real frame inside her outline.\nSDR only; applies at once (MOTION and LSFG)."},
 };
 
 /* page 2, the players' own XML patches: rows built at run time from the list the payload writes at launch (menu.inc
